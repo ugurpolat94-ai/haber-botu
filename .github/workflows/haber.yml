@@ -2,7 +2,7 @@ name: Haber Botu
 
 on:
   schedule:
-    - cron: "7,37 5-20 * * *"   # Türkiye saatiyle 08.07 - 23.37, 30 dakikada bir
+    - cron: "2-59/10 5-20 * * *"   # Türkiye saatiyle 08.02 - 23.52, 10 dakikada bir
   workflow_dispatch:
 
 permissions:
@@ -21,10 +21,10 @@ jobs:
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           KANAL: "@habermerkezii"
-          EN_FAZLA: "3"
+          EN_FAZLA: "2"
         run: |
           cat > /tmp/bot.py <<'PYTHON'
-          import html, json, os, re, sys, time
+          import html, json, os, re, sys, textwrap, time
           import urllib.error, urllib.request
           import xml.etree.ElementTree as ET
           from datetime import datetime, timedelta, timezone
@@ -32,7 +32,7 @@ jobs:
 
           KAYNAKLAR = [
               ("https://www.aa.com.tr/tr/rss/default?cat=guncel",
-               r"^https://www\.aa\.com\.tr/tr/(gundem|dunya|ekonomi|spor)/"),
+               r"^https://www\.aa\.com\.tr/tr/"),
               ("https://feeds.bbci.co.uk/turkce/rss.xml",
                r"^https://www\.bbc\.com/turkce/articles/"),
           ]
@@ -84,17 +84,17 @@ jobs:
                   except (TypeError, ValueError):
                       continue
                   if baslik and yeni and re.match(desen, link) and "60 saniyede" not in baslik:
-                      haberler.append((tarih, baslik, link))
+                      haberler.append((tarih, baslik, link, textwrap.shorten(re.sub("<[^>]+>", " ", oge.findtext("description") or ""), 500, placeholder="...")))
           if not calisan:
               sys.exit("HATA: Hicbir haber kaynagi okunamadi.")
 
           sayi = 0
-          for tarih, baslik, link in sorted(haberler, reverse=True):
+          for tarih, baslik, link, metin in sorted(haberler, reverse=True):
               if sayi >= int(os.environ["EN_FAZLA"]):
                   break
               if any(link == e["link"] or benzer(baslik, e["baslik"]) for e in eski):
                   continue
-              gonder(f'📌 <b>{html.escape(baslik)}</b>\n\n<a href="{html.escape(link)}">Haberin devamı</a>')
+              gonder(f'📌 <b>{html.escape(baslik)}</b>\n\n{html.escape(metin)}\n\n<a href="{html.escape(link)}">Haberin devamı</a>')
               eski.append({"link": link, "baslik": baslik})
               with open(KAYIT, "w", encoding="utf-8") as f:
                   json.dump(eski[-300:], f, ensure_ascii=False, indent=0)
