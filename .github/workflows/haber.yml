@@ -1,0 +1,113 @@
+name: Haber Botu
+
+on:
+  schedule:
+    - cron: "7,37 5-20 * * *"   # Türkiye saatiyle 08.07 - 23.37, 30 dakikada bir
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: haber-botu
+
+jobs:
+  paylas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Haberleri paylas
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          KANAL: "@habermerkezii"
+          EN_FAZLA: "3"
+        run: |
+          cat > /tmp/bot.py <<'PYTHON'
+          import html, json, os, re, sys, time
+          import urllib.error, urllib.request
+          import xml.etree.ElementTree as ET
+          from datetime import datetime, timedelta, timezone
+          from email.utils import parsedate_to_datetime
+
+          KAYNAKLAR = [
+              ("https://www.aa.com.tr/tr/rss/default?cat=guncel",
+               r"^https://www\.aa\.com\.tr/tr/(gundem|dunya|ekonomi|spor)/"),
+              ("https://feeds.bbci.co.uk/turkce/rss.xml",
+               r"^https://www\.bbc\.com/turkce/articles/"),
+          ]
+          KAYIT = "paylasilan.json"
+          TOKEN = os.environ.get("BOT_TOKEN", "").strip()
+          if not TOKEN:
+              sys.exit("HATA: BOT_TOKEN bulunamadi. Secrets bolumunu kontrol et.")
+
+          def kelimeler(baslik):
+              return {k for k in re.findall(r"\w+", baslik.lower()) if len(k) > 3}
+
+          def benzer(a, b):
+              a, b = kelimeler(a), kelimeler(b)
+              return bool(a and b) and len(a & b) / min(len(a), len(b)) >= 0.6
+
+          def gonder(metin):
+              veri = json.dumps({"chat_id": os.environ["KANAL"], "text": metin,
+                                 "parse_mode": "HTML"}).encode()
+              istek = urllib.request.Request(
+                  f"https://api.telegram.org/bot{TOKEN}/sendMessage", veri,
+                  {"Content-Type": "application/json"})
+              try:
+                  urllib.request.urlopen(istek, timeout=30).read()
+              except urllib.error.HTTPError as e:
+                  sys.exit(f"HATA: Telegram kabul etmedi: {e.read().decode()}")
+
+          try:
+              with open(KAYIT, encoding="utf-8") as f:
+                  eski = json.load(f)
+          except FileNotFoundError:
+              eski = []
+
+          simdi = datetime.now(timezone.utc)
+          haberler, calisan = [], 0
+          for adres, desen in KAYNAKLAR:
+              try:
+                  istek = urllib.request.Request(adres, headers={"User-Agent": "haber-botu/1.0"})
+                  kok = ET.fromstring(urllib.request.urlopen(istek, timeout=30).read())
+                  calisan += 1
+              except Exception as e:
+                  print("Kaynak okunamadi:", adres, e)
+                  continue
+              for oge in kok.iter("item"):
+                  baslik = " ".join((oge.findtext("title") or "").split())
+                  link = (oge.findtext("link") or "").strip().split("?")[0]
+                  try:
+                      tarih = parsedate_to_datetime(oge.findtext("pubDate"))
+                      yeni = timedelta(0) <= simdi - tarih + timedelta(minutes=10) <= timedelta(hours=3)
+                  except (TypeError, ValueError):
+                      continue
+                  if baslik and yeni and re.match(desen, link) and "60 saniyede" not in baslik:
+                      haberler.append((tarih, baslik, link))
+          if not calisan:
+              sys.exit("HATA: Hicbir haber kaynagi okunamadi.")
+
+          sayi = 0
+          for tarih, baslik, link in sorted(haberler, reverse=True):
+              if sayi >= int(os.environ["EN_FAZLA"]):
+                  break
+              if any(link == e["link"] or benzer(baslik, e["baslik"]) for e in eski):
+                  continue
+              gonder(f'📌 <b>{html.escape(baslik)}</b>\n\n<a href="{html.escape(link)}">Haberin devamı</a>')
+              eski.append({"link": link, "baslik": baslik})
+              with open(KAYIT, "w", encoding="utf-8") as f:
+                  json.dump(eski[-300:], f, ensure_ascii=False, indent=0)
+              sayi += 1
+              time.sleep(3)
+          print(f"Bitti: {sayi} haber paylasildi.")
+          PYTHON
+          python3 /tmp/bot.py
+      - name: Paylasilanlari kaydet
+        if: always()
+        run: |
+          [ -f paylasilan.json ] || exit 0
+          git config user.name "haber-botu"
+          git config user.email ""
+          git add paylasilan.json
+          git diff --cached --quiet || { git commit -m "Paylasilan haberler" && git push; }
